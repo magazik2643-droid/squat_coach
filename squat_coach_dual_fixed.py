@@ -751,23 +751,36 @@ def run_dual(source1, source2, backend1, backend2, lang="ru", mirror=True,
         idx = 0
         summaries = None
 
+        # Первые кадры, полученные при открытии камер, не используем:
+        # начинаем анализ с пары кадров, захваченных в одном цикле.
+        first_frames = None
         while True:
-            if first_frames is not None:
-                frames = first_frames
-                first_frames = None
-            else:
-                frames = []
-                for camera_index, cap in enumerate(caps):
-                    ok, frame = cap.read()
-                    if not ok or frame is None:
-                        raise RuntimeError(
-                            "Потерян видеопоток камеры %d (источник %r, backend %s). "
-                            "Проверьте кабель/USB-порт и драйвер камеры." %
-                            (camera_index + 1, sources[camera_index], selected_backend)
-                        )
-                    frames.append(frame)
+            # Сначала захватываем кадр с каждой камеры, не декодируя его.
+            # Затем извлекаем оба кадра. Это сокращает временной сдвиг между
+            # ракурсами по сравнению с последовательными cap.read().
+            grab_started = time.perf_counter()
+            grabbed = [cap.grab() for cap in caps]
+            grab_finished = time.perf_counter()
 
-            elapsed = time.perf_counter() - t0
+            if not all(grabbed):
+                failed = grabbed.index(False)
+                raise RuntimeError(
+                    "Потерян видеопоток камеры %d (источник %r, backend %s) при grab()." %
+                    (failed + 1, sources[failed], selected_backend)
+                )
+
+            frames = []
+            for camera_index, cap in enumerate(caps):
+                ok, frame = cap.retrieve()
+                if not ok or frame is None:
+                    raise RuntimeError(
+                        "Не удалось извлечь кадр камеры %d (источник %r, backend %s)." %
+                        (camera_index + 1, sources[camera_index], selected_backend)
+                    )
+                frames.append(frame)
+
+            # Обе камеры и оба анализатора получают одну временную метку пары.
+            elapsed = ((grab_started + grab_finished) / 2.0) - t0
             rendered = []
             for i, frame in enumerate(frames):
                 if mirror and isinstance(sources[i], int):
